@@ -1,5 +1,6 @@
 import { relations, sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   index,
   integer,
@@ -243,6 +244,7 @@ const customerOrderPromotionStates = pgTable(
       .primaryKey()
       .references(() => customersDB.id, { onDelete: "cascade" }),
     progressCount: integer("progress_count").notNull().default(0),
+    usesFivePaidCycle: boolean("uses_five_paid_cycle").notNull().default(false),
     candidateProductIds: text("candidate_product_ids")
       .array()
       .notNull()
@@ -256,7 +258,7 @@ const customerOrderPromotionStates = pgTable(
     index("customer_order_promotion_state_updated_at_idx").on(table.updatedAt),
     check(
       "customer_order_promotion_state_progress_count_range_check",
-      sql`${table.progressCount} >= 0 AND ${table.progressCount} <= 4`,
+      sql`${table.progressCount} between 0 and case when ${table.usesFivePaidCycle} then 5 else 4 end`,
     ),
   ],
 );

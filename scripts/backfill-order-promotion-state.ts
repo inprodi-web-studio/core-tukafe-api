@@ -1,3 +1,4 @@
+import { env } from "@core/config/env.config";
 import { pool } from "@core/db";
 
 const PROMOTION_BACKFILL_LOCK_KEY = 720250041;
@@ -42,11 +43,28 @@ function applyPaidUnit(state: PromotionState, productId: string): PromotionState
 }
 
 async function backfillPromotionState() {
+  if (env.FREE_DRINK_FIVE_PAID_ENABLED) {
+    throw new Error(
+      "The historical promotion backfill is only for the original four-drink program",
+    );
+  }
   const client = await pool.connect();
 
   try {
     await client.query("begin;");
     await client.query("select pg_advisory_lock($1);", [PROMOTION_BACKFILL_LOCK_KEY]);
+    const {
+      rows: [programState],
+    } = await client.query<{ hasFivePaidCycles: boolean }>(`
+      select exists (
+        select 1 from customer_order_promotion_state where uses_five_paid_cycle
+      ) as "hasFivePaidCycles"
+    `);
+    if (programState?.hasFivePaidCycles) {
+      throw new Error(
+        "The historical promotion backfill would overwrite existing five-drink cycles",
+      );
+    }
 
     const eligibleProductsResult = await client.query<{ id: string }>(`
       select p.id

@@ -1,3 +1,4 @@
+import { env } from "@core/config/env.config";
 import {
   couponPeriodUsagesDB,
   couponRedemptionsDB,
@@ -36,7 +37,7 @@ import {
   normalizeCreateOrderInput,
 } from "./orders.helpers";
 import { mapOrderResponse } from "./orders.mappers";
-import { ORDER_PROMOTION_CODE, applyBuy4Get1Promotion } from "./orders.promotions";
+import { applyFreeDrinkPromotion, buildPromotionStateSnapshot } from "./orders.promotions";
 import type {
   CreateOrderParams,
   CreateOrderPaymentAttemptParams,
@@ -493,6 +494,7 @@ async function loadCustomerPromotionState(
     },
     columns: {
       progressCount: true,
+      usesFivePaidCycle: true,
       candidateProductIds: true,
       legacyFreeDrinkGrantedAt: true,
       legacyFreeDrinkRedeemedAt: true,
@@ -505,6 +507,7 @@ async function loadCustomerPromotionState(
 
   return {
     progressCount: state.progressCount,
+    usesFivePaidCycle: state.usesFivePaidCycle,
     candidateProductIds: state.candidateProductIds,
     legacyFreeDrinkGrantedAt: normalizeNullableDate(state.legacyFreeDrinkGrantedAt),
     legacyFreeDrinkRedeemedAt: normalizeNullableDate(state.legacyFreeDrinkRedeemedAt),
@@ -587,10 +590,15 @@ async function lockCustomerPromotionState(
   tx: PromotionStateLockExecutor,
   customerId: string,
 ): Promise<OrderPromotionState | null> {
+  // Serialize orders even when this is the first purchase and the state row does not exist yet.
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${"free-drink:" + customerId}, 0))`,
+  );
   const result = await tx.execute(sql`
     select
       customer_id as "customerId",
       progress_count as "progressCount",
+      uses_five_paid_cycle as "usesFivePaidCycle",
       candidate_product_ids as "candidateProductIds",
       legacy_free_drink_granted_at as "legacyFreeDrinkGrantedAt",
       legacy_free_drink_redeemed_at as "legacyFreeDrinkRedeemedAt"
@@ -607,6 +615,7 @@ async function lockCustomerPromotionState(
 
   return {
     progressCount: Number(row.progressCount ?? 0),
+    usesFivePaidCycle: row.usesFivePaidCycle === true,
     candidateProductIds: Array.isArray(row.candidateProductIds)
       ? row.candidateProductIds.filter((value): value is string => typeof value === "string")
       : [],
@@ -916,37 +925,6 @@ async function validateOrderContext(
   await Promise.all(validations);
 }
 
-function buildPromotionStateSnapshot(state: OrderPromotionState): OrderPromotionResponse {
-  const seen = new Set<string>();
-  const candidateProductIds = [...state.candidateProductIds]
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0)
-    .filter((value) => {
-      if (seen.has(value)) {
-        return false;
-      }
-      seen.add(value);
-      return true;
-    });
-  const progressCount = Math.max(0, Math.min(state.progressCount, 4));
-  const legacyFreeDrinkPending = Boolean(
-    state.legacyFreeDrinkGrantedAt && !state.legacyFreeDrinkRedeemedAt,
-  );
-
-  return {
-    code: ORDER_PROMOTION_CODE,
-    discountCents: 0,
-    progress: {
-      progressCount: legacyFreeDrinkPending ? 0 : progressCount,
-      candidateProductIds: legacyFreeDrinkPending ? [] : candidateProductIds,
-      eligibleForFreeDrink: legacyFreeDrinkPending || progressCount === 4,
-      legacyFreeDrinkPending,
-      rewardMode: legacyFreeDrinkPending ? "legacy" : progressCount === 4 ? "standard" : null,
-    },
-    appliedItems: [],
-  };
-}
-
 function resolveCouponPeriodContext(
   coupon: CouponWithRules | null,
   now: Date,
@@ -1108,9 +1086,10 @@ function calculatePreparedOrder({
   const workingPreparedPayload = clonePreparedPayload(preparedPayload);
   const hasManualRedemptionMode = input.items.some((item) => item.clientItemId !== null);
   const promotionResult = promotionState
-    ? applyBuy4Get1Promotion({
+    ? applyFreeDrinkPromotion({
         preparedPayload: workingPreparedPayload,
         state: promotionState,
+        fivePaidEnabled: env.FREE_DRINK_FIVE_PAID_ENABLED,
         options: {
           manualRedemption: hasManualRedemptionMode,
           splitMixedLines: hasManualRedemptionMode,
@@ -1250,7 +1229,9 @@ export async function previewOrder(
       grandTotalCents: 0,
       amountDueCents: cashbackAmounts.amountDueCents,
       items: [],
-      promotion: promotionState ? buildPromotionStateSnapshot(promotionState) : null,
+      promotion: promotionState
+        ? buildPromotionStateSnapshot(promotionState, env.FREE_DRINK_FIVE_PAID_ENABLED)
+        : null,
       coupon: null,
     };
   }
@@ -1724,6 +1705,7 @@ export async function createOrder(
             .values({
               customerId: normalizedInput.customerId,
               progressCount: calculatedOrder.nextPromotionState.progressCount,
+              usesFivePaidCycle: calculatedOrder.nextPromotionState.usesFivePaidCycle,
               candidateProductIds: calculatedOrder.nextPromotionState.candidateProductIds,
               legacyFreeDrinkGrantedAt:
                 calculatedOrder.nextPromotionState.legacyFreeDrinkGrantedAt ?? null,
@@ -1735,6 +1717,7 @@ export async function createOrder(
               target: customerOrderPromotionStatesDB.customerId,
               set: {
                 progressCount: calculatedOrder.nextPromotionState.progressCount,
+                usesFivePaidCycle: calculatedOrder.nextPromotionState.usesFivePaidCycle,
                 candidateProductIds: calculatedOrder.nextPromotionState.candidateProductIds,
                 legacyFreeDrinkGrantedAt:
                   calculatedOrder.nextPromotionState.legacyFreeDrinkGrantedAt ?? null,

@@ -93,7 +93,8 @@ export const orderItemResponseSchema = z.object({
 });
 
 export const orderPromotionProgressSchema = z.object({
-  progressCount: z.number().int().min(0).max(4),
+  progressCount: z.number().int().min(0).max(5),
+  requiredPaidDrinks: z.union([z.literal(4), z.literal(5)]),
   candidateProductIds: z.array(z.string()),
   eligibleForFreeDrink: z.boolean(),
   legacyFreeDrinkPending: z.boolean(),

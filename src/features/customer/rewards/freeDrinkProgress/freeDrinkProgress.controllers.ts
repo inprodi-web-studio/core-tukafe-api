@@ -1,4 +1,6 @@
+import { env } from "@core/config/env.config";
 import { customerOrderPromotionStatesDB } from "@core/db/schemas";
+import { getFreeDrinkProgress as resolveFreeDrinkProgress } from "@features/shared/orders/orders.promotions";
 import { eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
@@ -9,27 +11,12 @@ export async function getFreeDrinkProgress(request: FastifyRequest, reply: Fasti
     where: eq(customerOrderPromotionStatesDB.customerId, customerId),
     columns: {
       progressCount: true,
+      usesFivePaidCycle: true,
       candidateProductIds: true,
       legacyFreeDrinkGrantedAt: true,
       legacyFreeDrinkRedeemedAt: true,
     },
   });
 
-  const legacyFreeDrinkPending = Boolean(
-    state?.legacyFreeDrinkGrantedAt && !state.legacyFreeDrinkRedeemedAt,
-  );
-  const progressCount = legacyFreeDrinkPending
-    ? 0
-    : Math.max(0, Math.min(state?.progressCount ?? 0, 4));
-  const candidateProductIds = Array.isArray(state?.candidateProductIds)
-    ? state.candidateProductIds.filter((value): value is string => typeof value === "string")
-    : [];
-
-  return reply.status(200).send({
-    progressCount,
-    candidateProductIds: legacyFreeDrinkPending ? [] : candidateProductIds,
-    eligibleForFreeDrink: legacyFreeDrinkPending || progressCount === 4,
-    legacyFreeDrinkPending,
-    rewardMode: legacyFreeDrinkPending ? "legacy" : progressCount === 4 ? "standard" : null,
-  });
+  return reply.status(200).send(resolveFreeDrinkProgress(state, env.FREE_DRINK_FIVE_PAID_ENABLED));
 }

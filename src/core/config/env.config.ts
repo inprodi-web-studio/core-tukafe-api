@@ -41,6 +41,7 @@ const envSchema = z
     DATABASE_URL: z.string().nonempty(),
     DATABASE_SSL_REJECT_UNAUTHORIZED: booleanEnv(true),
     DATABASE_SSL_CA_CERT: certificateEnv,
+    FREE_DRINK_FIVE_PAID_ENABLED: booleanEnv(false),
     BETTER_AUTH_SECRET: z.string().min(32),
     TWILIO_ACCOUNT_SID: z
       .string()

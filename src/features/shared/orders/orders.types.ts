@@ -183,6 +183,7 @@ export interface OrderCouponResponse {
 
 export interface OrderPromotionProgressResponse {
   progressCount: number;
+  requiredPaidDrinks: 4 | 5;
   candidateProductIds: string[];
   eligibleForFreeDrink: boolean;
   legacyFreeDrinkPending: boolean;
@@ -286,6 +287,7 @@ export interface OrderWithRelations extends Order {
 export interface OrderPromotionState {
   progressCount: number;
   candidateProductIds: string[];
+  usesFivePaidCycle?: boolean;
   legacyFreeDrinkGrantedAt?: Date | null;
   legacyFreeDrinkRedeemedAt?: Date | null;
 }

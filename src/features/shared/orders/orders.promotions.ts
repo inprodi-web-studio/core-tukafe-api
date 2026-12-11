@@ -1,16 +1,18 @@
 import type { PreparedOrderItem, PreparedOrderPayload } from "./orders.validators";
 import type {
+  OrderPromotionProgressResponse,
   OrderPromotionResponse,
   OrderPromotionState,
   OrderPreviewResponse,
   OrderResponse,
 } from "./orders.types";
 
-export const ORDER_PROMOTION_CODE = "BUY4_GET1";
+const ORIGINAL_GOAL = 4;
+const FIVE_PAID_GOAL = 5;
 const MAX_FREE_UNITS_PER_ORDER_MANUAL_MODE = 1;
 
-function clampProgress(value: number): number {
-  return Math.max(0, Math.min(value, 4));
+function promotionCode(requiredPaidDrinks: OrderPromotionProgressResponse["requiredPaidDrinks"]) {
+  return requiredPaidDrinks === FIVE_PAID_GOAL ? "BUY5_GET1" : "BUY4_GET1";
 }
 
 function isWholeUnitQuantity(value: number): boolean {
@@ -33,11 +35,10 @@ function splitAmountByQuantity({
   return Math.round((total * splitQuantity) / quantity);
 }
 
-function normalizePromotionState(state?: OrderPromotionState | null): {
-  progressCount: number;
-  candidateProductIds: string[];
-  legacyFreeDrinkPending: boolean;
-} {
+export function getFreeDrinkProgress(
+  state: OrderPromotionState | null | undefined,
+  fivePaidEnabled: boolean,
+): OrderPromotionProgressResponse {
   const seen = new Set<string>();
   const candidateProductIds = [...(state?.candidateProductIds ?? [])]
     .map((value) => value.trim())
@@ -50,15 +51,46 @@ function normalizePromotionState(state?: OrderPromotionState | null): {
       return true;
     });
 
-  const progressCount = clampProgress(state?.progressCount ?? 0);
   const legacyFreeDrinkPending = Boolean(
     state?.legacyFreeDrinkGrantedAt && !state.legacyFreeDrinkRedeemedAt,
   );
+  // A full card from before activation keeps its original reward until redemption.
+  const requiredPaidDrinks =
+    state?.usesFivePaidCycle ||
+    (fivePaidEnabled && !legacyFreeDrinkPending && state?.progressCount !== ORIGINAL_GOAL)
+      ? FIVE_PAID_GOAL
+      : ORIGINAL_GOAL;
+  const progressCount = legacyFreeDrinkPending
+    ? 0
+    : Math.max(0, Math.min(state?.progressCount ?? 0, requiredPaidDrinks));
+  const rewardMode = legacyFreeDrinkPending
+    ? "legacy"
+    : progressCount === requiredPaidDrinks
+      ? "standard"
+      : null;
 
   return {
-    progressCount: legacyFreeDrinkPending ? 0 : progressCount,
+    progressCount,
+    requiredPaidDrinks,
     candidateProductIds: legacyFreeDrinkPending ? [] : candidateProductIds,
     legacyFreeDrinkPending,
+    eligibleForFreeDrink: rewardMode !== null,
+    rewardMode,
+  };
+}
+
+export function buildPromotionStateSnapshot(
+  state: OrderPromotionState,
+  fivePaidEnabled: boolean,
+): OrderPromotionResponse {
+  const progress = getFreeDrinkProgress(state, fivePaidEnabled);
+  return {
+    code: promotionCode(
+      progress.legacyFreeDrinkPending ? ORIGINAL_GOAL : progress.requiredPaidDrinks,
+    ),
+    discountCents: 0,
+    progress,
+    appliedItems: [],
   };
 }
 
@@ -132,7 +164,7 @@ function splitPreparedOrderItem({
       id: `${sourceItem.item.id}_free`,
       quantity: freeUnits,
       freeUnits,
-      promotionCode: ORDER_PROMOTION_CODE,
+      promotionCode: sourceItem.item.promotionCode,
       promotionDiscountCents: freeGrandTotalPreDiscountCents,
       couponDiscountCents: 0,
       subtotalCents: 0,
@@ -216,16 +248,18 @@ export interface ApplyPromotionOptions {
   splitMixedLines?: boolean;
 }
 
-export function applyBuy4Get1Promotion({
+export function applyFreeDrinkPromotion({
   preparedPayload,
   state,
+  fivePaidEnabled,
   options,
 }: {
   preparedPayload: PreparedOrderPayload;
   state?: OrderPromotionState | null;
+  fivePaidEnabled: boolean;
   options?: ApplyPromotionOptions;
 }): ApplyPromotionResult {
-  const normalizedState = normalizePromotionState(state);
+  const normalizedState = getFreeDrinkProgress(state, fivePaidEnabled);
   const manualRedemption = options?.manualRedemption ?? false;
   const splitMixedLines = options?.splitMixedLines ?? false;
 
@@ -246,6 +280,10 @@ export function applyBuy4Get1Promotion({
   const candidateProductIds = [...normalizedState.candidateProductIds];
   const candidateProductIdsSet = new Set(candidateProductIds);
   let progressCount = normalizedState.progressCount;
+  let requiredPaidDrinks = normalizedState.requiredPaidDrinks;
+  const nextCycleGoal =
+    fivePaidEnabled || state?.usesFivePaidCycle ? FIVE_PAID_GOAL : ORIGINAL_GOAL;
+  let appliedPromotionCode: string | null = null;
   let promotionDiscountCents = 0;
   let remainingManualFreeUnits = manualRedemption ? MAX_FREE_UNITS_PER_ORDER_MANUAL_MODE : null;
   const legacyFreeDrinkPending = normalizedState.legacyFreeDrinkPending;
@@ -266,6 +304,7 @@ export function applyBuy4Get1Promotion({
     }
 
     let freeUnits = 0;
+    let itemPromotionCode: string | null = null;
     let requestedRedeemFreeUnits = manualRedemption
       ? Math.max(0, Math.trunc(preparedOrderItem.requestedRedeemFreeUnits))
       : Number.POSITIVE_INFINITY;
@@ -277,18 +316,19 @@ export function applyBuy4Get1Promotion({
 
         if (shouldRedeemLegacyUnit) {
           freeUnits += 1;
+          itemPromotionCode = promotionCode(ORIGINAL_GOAL);
           requestedRedeemFreeUnits -= 1;
           remainingManualFreeUnits = Math.max(0, (remainingManualFreeUnits ?? 0) - 1);
         }
         continue;
       }
 
-      if (progressCount < 4) {
+      if (progressCount < requiredPaidDrinks) {
         if (!candidateProductIdsSet.has(preparedOrderItem.item.productId)) {
           candidateProductIdsSet.add(preparedOrderItem.item.productId);
           candidateProductIds.push(preparedOrderItem.item.productId);
         }
-        progressCount = clampProgress(progressCount + 1);
+        progressCount += 1;
         continue;
       }
 
@@ -299,11 +339,13 @@ export function applyBuy4Get1Promotion({
 
       if (shouldRedeemUnit) {
         freeUnits += 1;
+        itemPromotionCode ??= promotionCode(requiredPaidDrinks);
         requestedRedeemFreeUnits -= 1;
         if (manualRedemption) {
           remainingManualFreeUnits = Math.max(0, (remainingManualFreeUnits ?? 0) - 1);
         }
         progressCount = 0;
+        requiredPaidDrinks = nextCycleGoal;
         candidateProductIds.length = 0;
         candidateProductIdsSet.clear();
         continue;
@@ -313,7 +355,6 @@ export function applyBuy4Get1Promotion({
         candidateProductIdsSet.add(preparedOrderItem.item.productId);
         candidateProductIds.push(preparedOrderItem.item.productId);
       }
-      progressCount = 4;
     }
 
     if (freeUnits <= 0) {
@@ -344,7 +385,8 @@ export function applyBuy4Get1Promotion({
     const taxesDiscountCents = itemPromotionDiscountCents - subtotalDiscountCents;
 
     preparedOrderItem.item.freeUnits = freeUnits;
-    preparedOrderItem.item.promotionCode = ORDER_PROMOTION_CODE;
+    preparedOrderItem.item.promotionCode = itemPromotionCode;
+    appliedPromotionCode ??= itemPromotionCode;
     preparedOrderItem.item.promotionDiscountCents = itemPromotionDiscountCents;
     preparedOrderItem.item.subtotalCents = Math.max(
       0,
@@ -402,16 +444,23 @@ export function applyBuy4Get1Promotion({
     0,
   );
 
+  const legacyRedeemed = legacyRedemptionRequested && promotionDiscountCents > 0;
+  const nextState: OrderPromotionState = {
+    progressCount: legacyRedeemed ? 0 : progressCount,
+    candidateProductIds: legacyRedeemed ? [] : candidateProductIds,
+    usesFivePaidCycle: (legacyRedeemed ? nextCycleGoal : requiredPaidDrinks) === FIVE_PAID_GOAL,
+    legacyFreeDrinkGrantedAt: state?.legacyFreeDrinkGrantedAt ?? null,
+    legacyFreeDrinkRedeemedAt: legacyRedeemed
+      ? new Date()
+      : (state?.legacyFreeDrinkRedeemedAt ?? null),
+  };
+
   const promotion: OrderPromotionResponse = {
-    code: ORDER_PROMOTION_CODE,
+    code:
+      appliedPromotionCode ??
+      promotionCode(legacyFreeDrinkPending ? ORIGINAL_GOAL : requiredPaidDrinks),
     discountCents: promotionDiscountCents,
-    progress: {
-      progressCount,
-      candidateProductIds,
-      eligibleForFreeDrink: legacyFreeDrinkPending || progressCount === 4,
-      legacyFreeDrinkPending,
-      rewardMode: legacyFreeDrinkPending ? "legacy" : progressCount === 4 ? "standard" : null,
-    },
+    progress: getFreeDrinkProgress(nextState, fivePaidEnabled),
     appliedItems,
   };
 
@@ -423,16 +472,7 @@ export function applyBuy4Get1Promotion({
       grandTotalCents: subtotalCents + taxesCents,
     },
     promotion,
-    nextState: {
-      progressCount: legacyRedemptionRequested && promotionDiscountCents > 0 ? 0 : progressCount,
-      candidateProductIds:
-        legacyRedemptionRequested && promotionDiscountCents > 0 ? [] : candidateProductIds,
-      legacyFreeDrinkGrantedAt: state?.legacyFreeDrinkGrantedAt ?? null,
-      legacyFreeDrinkRedeemedAt:
-        legacyRedemptionRequested && promotionDiscountCents > 0
-          ? new Date()
-          : (state?.legacyFreeDrinkRedeemedAt ?? null),
-    },
+    nextState,
   };
 }
 

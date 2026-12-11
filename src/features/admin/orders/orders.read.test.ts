@@ -5,6 +5,8 @@ import { adminOrdersListQuerySchema } from "./orders.read.schemas";
 import { requireGlobalOrderOwner } from "./orders.routes";
 import { deriveOrderPaymentStatus, deriveOrderPreparationStatus } from "./orders.service";
 
+vi.mock("@core/config/env.config", () => ({ env: { FREE_DRINK_FIVE_PAID_ENABLED: false } }));
+
 function requestWithRole(role: string) {
   return {
     auth: { user: { id: "viewer" } },
