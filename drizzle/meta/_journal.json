@@ -246,6 +246,13 @@
       "when": 1793815200000,
       "tag": "0035_inventory_counts",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796839200000,
+      "tag": "0036_free_drink_five_paid_cycle",
+      "breakpoints": false
     }
   ]
 }
