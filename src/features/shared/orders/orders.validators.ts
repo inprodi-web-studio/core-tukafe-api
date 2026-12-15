@@ -24,6 +24,10 @@ import { and, inArray, isNull, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { productCategoryAvailable } from "@features/shared/productCategoryAvailability";
 import {
+  includedModifiersForSelections,
+  loadIncludedVariationModifiers,
+} from "@features/shared/includedVariationModifiers";
+import {
   calculateIncludedTaxBreakdown,
   calculateExtendedPriceCents,
   resolveVariationName,
@@ -149,6 +153,7 @@ interface OrderValidationContext {
   variationIdsByProductId: Map<string, Set<string>>;
   productModifierConfigsByProductId: Map<string, ProductModifierConfig[]>;
   modifierOptionLookupByProductId: Map<string, Map<string, ModifierOptionLookupValue>>;
+  includedModifiersByProduct: Awaited<ReturnType<typeof loadIncludedVariationModifiers>>;
 }
 
 export interface PreparedOrderItem {
@@ -742,6 +747,9 @@ export async function buildOrderValidationContext(
     variationIdsByProductId,
     productModifierConfigsByProductId,
     modifierOptionLookupByProductId,
+    includedModifiersByProduct: await loadIncludedVariationModifiers(fastify, [
+      ...new Set(items.filter((item) => item.variationId).map((item) => item.productId)),
+    ]),
   };
 }
 
@@ -1242,7 +1250,29 @@ export function validateAndPrepareOrderPayload(
     const workOrderModifierSnapshots: WorkOrderModifierSnapshot[] = [];
     let modifiersSubtotalCents = 0;
 
-    for (const [modifierIndex, selectedModifier] of itemInput.modifiers.entries()) {
+    const includedModifiers = includedModifiersForSelections(
+      context.includedModifiersByProduct.get(product.id) ?? [],
+      selectedVariation?.selections.map(({ group, option }) => ({
+        variationGroupId: group.id,
+        variationOptionId: option.id,
+      })) ?? [],
+    );
+    const selectedModifiers = [...itemInput.modifiers];
+    for (const { modifierOptionId } of includedModifiers) {
+      const selected = selectedModifiers.find(
+        (modifier) => modifier.modifierOptionId === modifierOptionId,
+      );
+      if (!selected) {
+        selectedModifiers.push({ modifierOptionId, quantity: 1 });
+      } else if (selected.quantity !== 1) {
+        throw validation(
+          "orderItem.invalidModifierQuantity",
+          `Item #${itemPosition} requires one included option per unit`,
+        );
+      }
+    }
+
+    for (const [modifierIndex, selectedModifier] of selectedModifiers.entries()) {
       const modifierOption = modifierOptionLookup.get(selectedModifier.modifierOptionId);
 
       if (!modifierOption) {

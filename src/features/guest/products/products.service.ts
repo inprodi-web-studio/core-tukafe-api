@@ -25,6 +25,10 @@ import type {
 } from "./products.types";
 import { hasAvailableCompoundConfiguration } from "./products.availability";
 import { productCategoryAvailable } from "@features/shared/productCategoryAvailability";
+import {
+  loadIncludedVariationModifiers,
+  priceWithIncludedModifiers,
+} from "@features/shared/includedVariationModifiers";
 
 function sortVariationGroups(
   variationGroups: GuestProductVariationGroup[],
@@ -380,7 +384,7 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
         return [];
       }
 
-      const [organizationLinks, variationGroupLinks, variations] = await Promise.all([
+      const catalog = await Promise.all([
         fastify.db.query.organizationProductDB.findMany({
           where(table, { and, eq, inArray }) {
             const filters = [inArray(table.productId, productIds), eq(table.isActive, true)];
@@ -513,7 +517,11 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
             },
           },
         }),
+        loadIncludedVariationModifiers(fastify, productIds),
       ]);
+
+      const [organizationLinks, variationGroupLinks, variations, includedModifiersByProduct] =
+        catalog;
 
       const inventoryAvailability = organizationId
         ? await createInventoryAvailabilitySnapshot(fastify, { organizationId })
@@ -577,7 +585,14 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
         currentVariations.push({
           id: variation.id,
           sortOrder: variation.sortOrder,
-          priceCents: variation.priceCents,
+          priceCents: priceWithIncludedModifiers(
+            variation.priceCents,
+            includedModifiersByProduct.get(variation.productId) ?? [],
+            variation.selections.map(({ group, option }) => ({
+              variationGroupId: group.id,
+              variationOptionId: option.id,
+            })),
+          ),
           customerDescription: variation.customerDescription ?? null,
           availability:
             inventoryAvailability?.variation(variation.productId, variation.id) ??
@@ -806,7 +821,7 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
       return hydratedRecommendedProducts;
     },
 
-    async getConfiguration(productId, organizationId = null) {
+    async getConfiguration(productId, organizationId = null, asCompoundComponent = false) {
       const product = await fastify.db.query.productsDB.findFirst({
         where(table, { and: andOperator, eq, isNull: isNullOperator }) {
           return andOperator(eq(table.id, productId), isNullOperator(table.deletedAt));
@@ -1148,6 +1163,11 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
           step.options.filter((option) => option.availability.isAvailable).length >= step.minSelect
         );
       };
+      const includedModifiers =
+        asCompoundComponent || variations.length === 0
+          ? []
+          : ((await loadIncludedVariationModifiers(fastify, [product.id])).get(product.id) ?? []);
+      const includedModifierIds = new Set(includedModifiers.map(({ modifierId }) => modifierId));
       const resolvedVariations = sortConfigurationVariations(
         variations.map((variation) => {
           const selections = [...variation.selections]
@@ -1174,7 +1194,11 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
           return {
             id: variation.id,
             sortOrder: variation.sortOrder,
-            priceCents: variation.priceCents,
+            priceCents: priceWithIncludedModifiers(
+              variation.priceCents,
+              includedModifiers,
+              selections,
+            ),
             customerDescription: variation.customerDescription ?? null,
             availability: canConfigure
               ? inventoryState
@@ -1209,7 +1233,10 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
           basePriceCents: product.priceCents,
           usesVariationPricing: variations.length > 0,
         },
-        steps: [...variationSteps, ...modifierSteps],
+        steps: [
+          ...variationSteps,
+          ...modifierSteps.filter((step) => !includedModifierIds.has(step.id)),
+        ],
         variations: resolvedVariations,
       };
 
@@ -1334,6 +1361,7 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
               const optionConfiguration = await service.getConfiguration(
                 option.componentProductId,
                 organizationId,
+                true,
               );
 
               return {
@@ -1380,6 +1408,7 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
               const componentConfiguration = await service.getConfiguration(
                 component.componentProductId,
                 organizationId,
+                true,
               );
 
               return {

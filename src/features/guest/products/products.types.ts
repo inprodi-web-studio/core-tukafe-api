@@ -221,6 +221,7 @@ export interface GuestProductsService {
   getConfiguration(
     productId: string,
     organizationId?: string | null,
+    asCompoundComponent?: boolean,
   ): Promise<GuestProductConfiguration>;
   getCustomerProductOrderCount(
     productId: string,
