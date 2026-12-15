@@ -984,7 +984,10 @@ export function validateAndPrepareOrderPayload(
         const selectedModifierOptionsByModifierId = new Map<string, ModifierOptionLookupValue[]>();
         const componentModifierSnapshots: OrderItemCompoundComponentInsert["modifiersSnapshot"] =
           [];
-        let componentModifiersSubtotalCents = 0;
+        let componentModifiersSubtotalCents = calculateExtendedPriceCents(
+          componentInput.sizeSurchargeCents ?? 0,
+          itemInput.quantity * catalogSlot.quantity,
+        );
 
         for (const selectedModifier of componentInput.modifiers) {
           const modifierOption = modifierOptionLookup.get(selectedModifier.modifierOptionId);

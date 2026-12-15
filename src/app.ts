@@ -123,9 +123,10 @@ await server.register(featureNamespacesPlugin);
 await server.register(workOrderRealtimePlugin);
 await server.register(notificationsPlugin);
 
-server.get("/health", async () => ({
-  status: "ok",
-}));
+server.get("/health", async (_request, reply) => {
+  reply.header("x-tukafe-drink-size", "conditional");
+  return { status: "ok" };
+});
 
 await server.register(adminAuthServicesPlugin);
 await server.register(adminApiKeysServicesPlugin);

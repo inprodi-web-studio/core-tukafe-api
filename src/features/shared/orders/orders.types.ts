@@ -119,6 +119,8 @@ export interface NormalizedCreateOrderItemCompoundComponentParams extends Omit<
 > {
   variationId: string | null;
   modifiers: NormalizedCreateOrderItemModifierParams[];
+  /** Set by the server when the combo size upgrade is included in the variant price. */
+  sizeSurchargeCents?: number;
 }
 
 export type OrderItemLineType = "paid" | "free";

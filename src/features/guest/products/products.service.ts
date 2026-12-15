@@ -29,6 +29,10 @@ import {
   loadIncludedVariationModifiers,
   priceWithIncludedModifiers,
 } from "@features/shared/includedVariationModifiers";
+import {
+  presentCatalogProductSizes,
+  presentConfigurationSizes,
+} from "@features/shared/sizePresentation";
 
 function sortVariationGroups(
   variationGroups: GuestProductVariationGroup[],
@@ -658,6 +662,7 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
           variationGroups: sortVariationGroups(variationGroupsByProductId.get(product.id) ?? []),
           variations: sortVariations(variationsByProductId.get(product.id) ?? []),
         }))
+        .map(presentCatalogProductSizes)
         .filter(
           (product) =>
             !organizationId ||
@@ -1241,11 +1246,14 @@ export function guestProductsService(fastify: FastifyInstance): GuestProductsSer
       };
 
       if (product.productType !== "compound") {
-        return {
-          ...configuration,
-          compoundComponents: [],
-          compoundSlots: [],
-        };
+        return presentConfigurationSizes(
+          {
+            ...configuration,
+            compoundComponents: [],
+            compoundSlots: [],
+          },
+          asCompoundComponent,
+        );
       }
 
       const [compoundSlots, compoundComponents] = await Promise.all([

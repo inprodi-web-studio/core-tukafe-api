@@ -1,0 +1,218 @@
+import type {
+  GuestProductAvailability,
+  GuestProductConfiguration,
+  GuestProductConfigurationModifierStep,
+  GuestProductConfigurationVariationSelection,
+  GuestProductListItem,
+} from "@features/guest/products/products.types";
+
+// These two catalog products offer both cans and cups at Regular size.
+export const sizePresentationProductIds: ReadonlySet<string> = new Set([
+  "Q3sn4PGpRFcfmq8wW0QLG", // Latte Frío
+  "700f5RVhHWet0de8XIoBg", // Tukafe Latte
+]);
+export const sizeGroupId = "CxAaTrSXQYEE80T4fB2Ee";
+export const containerGroupId = "Xv3TMIeXz0o1M5nzOS4P2";
+export const cupOptionId = "aq2LYCeczG36v0AiSWY7n";
+export const canOptionId = "Mp1RV4EKv6zbGmJSoJcE1";
+export const regularSizeOptionId = "2TbZJ0ODIXAFTXrqQBCFH";
+export const largeSizeOptionId = "opUa9LhoNGdN8T0ADJ03X";
+
+type Selection = GuestProductConfigurationVariationSelection;
+
+export function selectionForGroup(selections: readonly Selection[], groupId: string) {
+  return selections.find((selection) => selection.variationGroupId === groupId)?.variationOptionId;
+}
+
+export function variantKeyWithoutSize(selections: readonly Selection[]): string {
+  return selections
+    .filter((selection) => selection.variationGroupId !== sizeGroupId)
+    .map((selection) => `${selection.variationGroupId}:${selection.variationOptionId}`)
+    .sort()
+    .join("|");
+}
+
+function bestAvailability(options: readonly GuestProductAvailability[]): GuestProductAvailability {
+  const available = options.filter((option) => option.isAvailable);
+  if (available.length === 0) {
+    return options[0] ?? { isAvailable: false, reason: "sold_out", maxProducible: 0 };
+  }
+  return {
+    isAvailable: true,
+    reason: "available",
+    maxProducible: available.some((option) => option.maxProducible === null)
+      ? null
+      : Math.max(...available.map((option) => option.maxProducible ?? 0)),
+  };
+}
+
+function groupBySize<T>(variants: readonly T[], selections: (variant: T) => readonly Selection[]) {
+  const regular: T[] = [];
+  const large = new Map<string, T>();
+  for (const variant of variants) {
+    const selected = selections(variant);
+    const size = selectionForGroup(selected, sizeGroupId);
+    if (size === regularSizeOptionId) {
+      regular.push(variant);
+    } else if (
+      size === largeSizeOptionId &&
+      selectionForGroup(selected, containerGroupId) === cupOptionId
+    ) {
+      large.set(variantKeyWithoutSize(selected), variant);
+    }
+  }
+  return { regular, large };
+}
+
+function commonSizeSurcharge<T extends { priceCents: number }>(
+  regular: readonly T[],
+  large: ReadonlyMap<string, T>,
+  key: (variant: T) => string,
+  componentFee = 0,
+): number | null {
+  const prices = new Set<number>();
+  for (const variant of regular) {
+    const alternative = large.get(key(variant));
+    if (alternative) prices.add(alternative.priceCents - variant.priceCents + componentFee);
+  }
+  const [price = 0] = prices;
+  // An installed client uses one displayed surcharge for the size step.
+  return prices.size > 1 || price < 0 ? null : price;
+}
+
+export function presentCatalogProductSizes(product: GuestProductListItem): GuestProductListItem {
+  if (!sizePresentationProductIds.has(product.id)) return product;
+
+  const groups = product.variationGroups;
+  if (
+    !groups.some((group) => group.id === containerGroupId) ||
+    !groups.some((group) => group.id === sizeGroupId)
+  ) {
+    return product;
+  }
+  const selections = (variant: GuestProductListItem["variations"][number]) =>
+    variant.selections.map(({ group, option }) => ({
+      variationGroupId: group.id,
+      variationOptionId: option.id,
+    }));
+  const { regular, large } = groupBySize(product.variations, selections);
+  const key = (variant: GuestProductListItem["variations"][number]) =>
+    variantKeyWithoutSize(selections(variant));
+  if (!regular.length || commonSizeSurcharge(regular, large, key) === null) return product;
+
+  return {
+    ...product,
+    variationGroups: groups.filter((group) => group.id !== sizeGroupId),
+    variations: regular.map((variant) => {
+      const alternative = large.get(key(variant));
+      return {
+        ...variant,
+        availability: alternative
+          ? bestAvailability([variant.availability, alternative.availability])
+          : variant.availability,
+        selections: variant.selections.filter(({ group }) => group.id !== sizeGroupId),
+      };
+    }),
+  };
+}
+
+export function presentConfigurationSizes(
+  configuration: GuestProductConfiguration,
+  asCompoundComponent: boolean,
+): GuestProductConfiguration {
+  if (!sizePresentationProductIds.has(configuration.product.id)) return configuration;
+  const size = configuration.steps.find(
+    (step) => step.id === sizeGroupId && step.type === "variation",
+  );
+  const container = configuration.steps.find(
+    (step) => step.id === containerGroupId && step.type === "variation",
+  );
+  if (size?.type !== "variation" || container?.type !== "variation") return configuration;
+
+  const { regular, large } = groupBySize(configuration.variations, (variant) => variant.selections);
+  if (!regular.length) return configuration;
+  const surchargeStep = configuration.steps.find(
+    (step) =>
+      step.type === "modifier" &&
+      step.required &&
+      !step.multiSelect &&
+      step.minSelect === 1 &&
+      step.maxSelect === 1 &&
+      step.visibleWhen.length === 1 &&
+      step.visibleWhen[0]?.variationGroupId === sizeGroupId &&
+      step.visibleWhen[0]?.variationOptionId === largeSizeOptionId &&
+      step.options.length === 1 &&
+      step.options[0]?.isDefault,
+  );
+  const componentFee =
+    asCompoundComponent && surchargeStep?.type === "modifier"
+      ? (surchargeStep.options[0]?.priceCents ?? 0)
+      : 0;
+
+  const surcharge = commonSizeSurcharge(
+    regular,
+    large,
+    (variant) => variantKeyWithoutSize(variant.selections),
+    componentFee,
+  );
+  if (surcharge === null) return configuration;
+
+  const sizeSteps = container.options
+    .filter((option) => option.id === cupOptionId || option.id === canOptionId)
+    .map<GuestProductConfigurationModifierStep>((option) => {
+      const matchingRegular = regular.filter(
+        (variant) => selectionForGroup(variant.selections, containerGroupId) === option.id,
+      );
+      const matchingLarge = option.id === cupOptionId ? [...large.values()] : [];
+      return {
+        id: `${size.id}-${option.id}`,
+        type: "modifier",
+        name: size.name,
+        label: size.label,
+        sortOrder: size.sortOrder,
+        required: true,
+        minSelect: 1,
+        maxSelect: 1,
+        multiSelect: false,
+        visibleWhen: [{ variationGroupId: containerGroupId, variationOptionId: option.id }],
+        options: size.options.flatMap((choice) => {
+          const variants = choice.id === largeSizeOptionId ? matchingLarge : matchingRegular;
+          const isSupported = choice.id === regularSizeOptionId || choice.id === largeSizeOptionId;
+          if (!isSupported || !variants.length) return [];
+          return [
+            {
+              id: choice.id,
+              name: choice.name,
+              priceCents: choice.id === largeSizeOptionId ? surcharge : 0,
+              sortOrder: choice.sortOrder,
+              isDefault: false,
+              availability: bestAvailability(variants.map((v) => v.availability)),
+            },
+          ];
+        }),
+      };
+    });
+
+  return {
+    ...configuration,
+    steps: [
+      ...configuration.steps.filter((step) => step.type === "variation" && step.id !== sizeGroupId),
+      ...sizeSteps,
+      ...configuration.steps.filter(
+        (step) => step.type === "modifier" && step.id !== surchargeStep?.id,
+      ),
+    ],
+    variations: regular.map((variant) => {
+      const alternative = large.get(variantKeyWithoutSize(variant.selections));
+      return {
+        ...variant,
+        availability: alternative
+          ? bestAvailability([variant.availability, alternative.availability])
+          : variant.availability,
+        selections: variant.selections.filter(
+          (selection) => selection.variationGroupId !== sizeGroupId,
+        ),
+      };
+    }),
+  };
+}

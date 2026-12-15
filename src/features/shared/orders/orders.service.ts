@@ -37,6 +37,7 @@ import {
   normalizeCreateOrderInput,
 } from "./orders.helpers";
 import { mapOrderResponse } from "./orders.mappers";
+import { resolvePresentedSizes } from "./orders.sizePresentation";
 import { applyFreeDrinkPromotion, buildPromotionStateSnapshot } from "./orders.promotions";
 import type {
   CreateOrderParams,
@@ -903,13 +904,14 @@ export async function prepareOrderPayload(
 ): Promise<PreparedOrderPayload> {
   await validateOrderContext(fastify, normalizedInput);
 
+  const items = await resolvePresentedSizes(fastify, normalizedInput.items);
   const validationContext = await buildOrderValidationContext(
     fastify,
     normalizedInput.organizationId,
-    normalizedInput.items,
+    items,
   );
 
-  return validateAndPrepareOrderPayload(normalizedInput.items, validationContext, {
+  return validateAndPrepareOrderPayload(items, validationContext, {
     enforceModifierMinSelect: true,
   });
 }
