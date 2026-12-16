@@ -236,8 +236,8 @@ export async function validateProductModifierConfigs(
   );
 
   const matchedModifiers = await fastify.db.query.modifiersDB.findMany({
-    where(table, { inArray }) {
-      return inArray(table.id, modifierIds);
+    where(table, { and, inArray, isNull }) {
+      return and(inArray(table.id, modifierIds), isNull(table.deletedAt));
     },
     columns: {
       id: true,

@@ -10,6 +10,7 @@ import {
   containerGroupId,
   cupOptionId,
   largeSizeOptionId,
+  latteCalienteId,
   presentConfigurationSizes,
   regularSizeOptionId,
   selectionForGroup,
@@ -197,6 +198,34 @@ describe("conditional drink size presentation", () => {
       ["Grande", false],
     ]);
     expect(result.variations).toEqual(original.variations);
+  });
+
+  it("keeps hot latte native by itself and exposes a single paid size step in a combo", () => {
+    const original = configuration({ productId: latteCalienteId });
+    original.steps = original.steps.filter((step) => step.id !== containerGroupId);
+    original.variations = original.variations
+      .filter((variant) => variant.id !== "can")
+      .map((variant) => ({
+        ...variant,
+        selections: variant.selections.filter(
+          (selection) => selection.variationGroupId !== containerGroupId,
+        ),
+      }));
+
+    const standalone = presentConfigurationSizes(original, false);
+    expect(standalone.steps.find((step) => step.id === sizeGroupId)?.type).toBe("variation");
+    expect(standalone.variations.map((variant) => variant.priceCents)).toEqual([6900, 8400]);
+
+    const combo = presentConfigurationSizes(original, true);
+    expect(combo.variations.map((variant) => variant.id)).toEqual(["cup"]);
+    expect(combo.steps.find((step) => step.id === sizeGroupId)).toMatchObject({
+      type: "modifier",
+      visibleWhen: [],
+      options: [
+        { id: regularSizeOptionId, priceCents: 0 },
+        { id: largeSizeOptionId, priceCents: 1500 },
+      ],
+    });
   });
 
   it("offers Grande on a native size step if a matching variant has stock", () => {

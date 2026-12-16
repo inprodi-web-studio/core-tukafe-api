@@ -8,6 +8,7 @@ import {
   containerGroupId,
   cupOptionId,
   largeSizeOptionId,
+  latteCalienteId,
   regularSizeOptionId,
   selectionForGroup,
   sizeGroupId,
@@ -32,8 +33,31 @@ function isSizeOption(option: NormalizedCreateOrderItemModifierParams): boolean 
   );
 }
 
-function hasPresentedSize(item: OrderSelection): boolean {
-  return sizePresentationProductIds.has(item.productId) && item.modifiers.some(isSizeOption);
+// Old carts can still carry these real modifier options after the prices
+// move to their variations. Keep their historical records intact.
+const legacySizeOptionsByProduct = new Map([
+  [latteCalienteId, "QPja3IZGTmD1y2guBQLQV"],
+  ["Q3sn4PGpRFcfmq8wW0QLG", "EuH8YFVNDWMqnyHnR2SS0"], // Latte Frío
+  ["QwAAkxbzVv0KgT667GiIC", "DWECXkMUI7pAL3E7PCIK4"], // Capuccino
+]);
+
+function supportsPresentedSize(productId: string, inCombo: boolean): boolean {
+  return sizePresentationProductIds.has(productId) || (inCombo && productId === latteCalienteId);
+}
+
+function hasPresentedSize(item: OrderSelection, inCombo: boolean): boolean {
+  return supportsPresentedSize(item.productId, inCombo) && item.modifiers.some(isSizeOption);
+}
+
+function needsResolution(item: OrderSelection, inCombo: boolean): boolean {
+  const legacyOption = legacySizeOptionsByProduct.get(item.productId);
+  return (
+    hasPresentedSize(item, inCombo) ||
+    (inCombo && supportsPresentedSize(item.productId, true) && Boolean(item.variationId)) ||
+    Boolean(
+      legacyOption && item.modifiers.some((modifier) => modifier.modifierOptionId === legacyOption),
+    )
+  );
 }
 
 export async function resolvePresentedSizes(
@@ -42,10 +66,12 @@ export async function resolvePresentedSizes(
 ): Promise<NormalizedCreateOrderItemParams[]> {
   const productIds = [
     ...new Set(
-      items
-        .flatMap((item) => [item, ...item.components])
-        .filter(hasPresentedSize)
-        .map(({ productId }) => productId),
+      items.flatMap((item) => [
+        ...(needsResolution(item, false) ? [item.productId] : []),
+        ...item.components
+          .filter((component) => needsResolution(component, true))
+          .map(({ productId }) => productId),
+      ]),
     ),
   ];
   if (productIds.length === 0) return items;
@@ -61,75 +87,101 @@ export async function resolvePresentedSizes(
     }),
     loadIncludedVariationModifiers(fastify, productIds),
   ]);
+  type Variant = (typeof variants)[number];
+  const variantKey = (variant: Variant) =>
+    `${variant.productId}/${variantKeyWithoutSize(variant.selections)}`;
+  const variantSize = (variant: Variant) => selectionForGroup(variant.selections, sizeGroupId);
+  const canOrderLarge = (variant: Variant) =>
+    !sizePresentationProductIds.has(variant.productId) ||
+    selectionForGroup(variant.selections, containerGroupId) === cupOptionId;
+
   const byId = new Map(variants.map((variant) => [variant.id, variant]));
+  const regularByKey = new Map(
+    variants
+      .filter((variant) => variantSize(variant) === regularSizeOptionId)
+      .map((variant) => [variantKey(variant), variant]),
+  );
   const largeByKey = new Map(
     variants
-      .filter(
-        (variant) =>
-          selectionForGroup(variant.selections, sizeGroupId) === largeSizeOptionId &&
-          selectionForGroup(variant.selections, containerGroupId) === cupOptionId,
-      )
-      .map((variant) => [
-        `${variant.productId}/${variantKeyWithoutSize(variant.selections)}`,
-        variant,
-      ]),
+      .filter((variant) => variantSize(variant) === largeSizeOptionId && canOrderLarge(variant))
+      .map((variant) => [variantKey(variant), variant]),
   );
 
   function resolve(item: OrderSelection, inCombo: boolean) {
-    const receivedSizes = item.modifiers.filter(isSizeOption);
-    const [choice] = receivedSizes;
-    const base = item.variationId ? byId.get(item.variationId) : undefined;
-    if (
-      receivedSizes.length !== 1 ||
-      !choice ||
-      choice.quantity !== 1 ||
-      !base ||
-      base.productId !== item.productId ||
-      selectionForGroup(base.selections, sizeGroupId) !== regularSizeOptionId
-    ) {
-      throw validation("orderItem.invalidSize", "Choose one size for the selected drink");
+    const source = item.variationId ? byId.get(item.variationId) : undefined;
+    const presented = hasPresentedSize(item, inCombo);
+    let selected = source?.productId === item.productId ? source : undefined;
+    let modifiers = item.modifiers;
+
+    if (presented) {
+      const choices = modifiers.filter(isSizeOption);
+      const [choice] = choices;
+      if (
+        choices.length !== 1 ||
+        !choice ||
+        choice.quantity !== 1 ||
+        !selected ||
+        variantSize(selected) !== regularSizeOptionId
+      ) {
+        throw validation("orderItem.invalidSize", "Choose one size for the selected drink");
+      }
+
+      if (choice.modifierOptionId === largeSizeOptionId) {
+        selected = largeByKey.get(variantKey(selected));
+        if (!selected) {
+          throw validation(
+            "orderItem.sizeUnavailableForContainer",
+            "Grande is available only in a cup",
+          );
+        }
+      }
+      modifiers = modifiers.filter((modifier) => !isSizeOption(modifier));
     }
 
-    const modifiers = item.modifiers.filter((modifier) => !isSizeOption(modifier));
-    if (choice.modifierOptionId === regularSizeOptionId) {
-      return { variationId: base.id, modifiers };
+    if (!selected || variantSize(selected) !== largeSizeOptionId) {
+      return { variationId: item.variationId, modifiers };
     }
-
-    // A can never maps to a Grande variation, even if a stale cart sends it.
-    if (selectionForGroup(base.selections, containerGroupId) !== cupOptionId) {
+    const included = includedByProduct.get(item.productId) ?? [];
+    const sizeFees = includedModifiersForSelections(included, selected.selections).filter(
+      (fee) => fee.variationGroupId === sizeGroupId && fee.variationOptionId === largeSizeOptionId,
+    );
+    const legacyOption = legacySizeOptionsByProduct.get(item.productId);
+    if (legacyOption && !sizeFees.some((fee) => fee.modifierOptionId === legacyOption)) {
+      const oldChoices = modifiers.filter((modifier) => modifier.modifierOptionId === legacyOption);
+      if (oldChoices.length > 1 || oldChoices.some((choice) => choice.quantity !== 1)) {
+        throw validation("orderItem.invalidSize", "Choose one size for the selected drink");
+      }
+      modifiers = modifiers.filter((modifier) => modifier.modifierOptionId !== legacyOption);
+    }
+    if (!inCombo || !supportsPresentedSize(item.productId, true)) {
+      return { variationId: selected.id, modifiers };
+    }
+    if (!canOrderLarge(selected)) {
       throw validation(
         "orderItem.sizeUnavailableForContainer",
         "Grande is available only in a cup",
       );
     }
-    const large = largeByKey.get(`${item.productId}/${variantKeyWithoutSize(base.selections)}`);
-    if (!large) {
-      throw validation(
-        "orderItem.sizeUnavailableForContainer",
-        "Grande is unavailable for this drink",
-      );
-    }
-    if (!inCombo) return { variationId: large.id, modifiers };
 
-    const included = includedByProduct.get(item.productId) ?? [];
-    const largeFees = includedModifiersForSelections(included, large.selections).filter(
-      (fee) => fee.variationGroupId === sizeGroupId && fee.variationOptionId === largeSizeOptionId,
-    );
-    for (const { modifierOptionId } of largeFees) {
+    modifiers = [...modifiers];
+    for (const { modifierOptionId } of sizeFees) {
       const previous = modifiers.find((modifier) => modifier.modifierOptionId === modifierOptionId);
       if (previous && previous.quantity !== 1) {
         throw validation("orderItem.invalidSize", "Choose one size for the selected drink");
       }
       if (!previous) modifiers.push({ modifierOptionId, quantity: 1 });
     }
-    // A variation's price is ignored inside a fixed-price combo. Include the
-    // upgrade delta here when it is stored in the variation's base price.
-    const catalogDelta =
-      priceWithIncludedModifiers(large.priceCents, included, large.selections) -
-      priceWithIncludedModifiers(base.priceCents, included, base.selections);
-    const modifierDelta = largeFees.reduce((sum, fee) => sum + fee.priceCents, 0);
+
+    // The combo covers the Regular price. Calculate only the price difference
+    // charged outside the modifier subtotal, including with a legacy cart.
+    const regular = regularByKey.get(variantKey(selected));
+    const catalogDelta = regular
+      ? priceWithIncludedModifiers(selected.priceCents, included, selected.selections) -
+        priceWithIncludedModifiers(regular.priceCents, included, regular.selections)
+      : 0;
+    const modifierDelta = sizeFees.reduce((sum, fee) => sum + fee.priceCents, 0);
     return {
-      variationId: large.id,
+      variationId: selected.id,
       modifiers,
       sizeSurchargeCents: Math.max(0, catalogDelta - modifierDelta),
     };
@@ -138,12 +190,14 @@ export async function resolvePresentedSizes(
   function resolveComponent(
     component: NormalizedCreateOrderItemCompoundComponentParams,
   ): NormalizedCreateOrderItemCompoundComponentParams {
-    return hasPresentedSize(component) ? { ...component, ...resolve(component, true) } : component;
+    return needsResolution(component, true)
+      ? { ...component, ...resolve(component, true) }
+      : component;
   }
 
   return items.map((item) => ({
     ...item,
-    ...(hasPresentedSize(item) ? resolve(item, false) : {}),
+    ...(needsResolution(item, false) ? resolve(item, false) : {}),
     components: item.components.map(resolveComponent),
   }));
 }

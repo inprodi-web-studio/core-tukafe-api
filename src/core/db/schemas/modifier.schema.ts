@@ -28,7 +28,7 @@ const modifiers = pgTable(
     multiSelect: boolean("multi_select").notNull().default(false),
     minSelect: integer("min_select").notNull().default(0),
     maxSelect: integer("max_select"),
-    ...generateTimestamps(),
+    ...generateTimestamps({ withDeletedAt: true }),
   },
   (table) => [
     uniqueIndex("modifier_name_unique").on(table.name),

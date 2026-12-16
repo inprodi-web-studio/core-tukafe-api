@@ -14,7 +14,7 @@ import {
   paginate,
   validation,
 } from "@core/utils";
-import { asc, type SQL } from "drizzle-orm";
+import { and, asc, isNull, type SQL } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
   hasAtMostDecimalPlaces,
@@ -196,8 +196,8 @@ function validateModifierConfig(input: ReturnType<typeof normalizeModifierInput>
 
 async function loadModifier(fastify: FastifyInstance, id: string, safe = false) {
   const modifier = await fastify.db.query.modifiersDB.findFirst({
-    where(table, { eq }) {
-      return eq(table.id, id);
+    where(table, { and, eq, isNull }) {
+      return and(eq(table.id, id), isNull(table.deletedAt));
     },
     with: {
       options: {
@@ -269,15 +269,12 @@ export function adminModifiersService(fastify: FastifyInstance): AdminModifiersS
 
       const paginatedModifiers = await paginate({
         executor: fastify.db,
-        createQuery: () => {
-          const query = fastify.db.select().from(modifiersDB).$dynamic();
-
-          if (fuzzySearch.where) {
-            query.where(fuzzySearch.where);
-          }
-
-          return query;
-        },
+        createQuery: () =>
+          fastify.db
+            .select()
+            .from(modifiersDB)
+            .where(and(isNull(modifiersDB.deletedAt), fuzzySearch.where))
+            .$dynamic(),
         orderBy: fuzzySearch.orderBy ?? defaultOrderBy,
         page,
         pageSize,

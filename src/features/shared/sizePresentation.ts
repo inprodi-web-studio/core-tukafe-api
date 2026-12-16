@@ -11,6 +11,7 @@ export const sizePresentationProductIds: ReadonlySet<string> = new Set([
   "Q3sn4PGpRFcfmq8wW0QLG", // Latte Frío
   "700f5RVhHWet0de8XIoBg", // Tukafe Latte
 ]);
+export const latteCalienteId = "h942NPzk0al2HMVJP11jg";
 export const sizeGroupId = "CxAaTrSXQYEE80T4fB2Ee";
 export const containerGroupId = "Xv3TMIeXz0o1M5nzOS4P2";
 export const cupOptionId = "aq2LYCeczG36v0AiSWY7n";
@@ -46,7 +47,11 @@ function bestAvailability(options: readonly GuestProductAvailability[]): GuestPr
   };
 }
 
-function groupBySize<T>(variants: readonly T[], selections: (variant: T) => readonly Selection[]) {
+function groupBySize<T>(
+  variants: readonly T[],
+  selections: (variant: T) => readonly Selection[],
+  needsCup = true,
+) {
   const regular: T[] = [];
   const large = new Map<string, T>();
   for (const variant of variants) {
@@ -56,7 +61,7 @@ function groupBySize<T>(variants: readonly T[], selections: (variant: T) => read
       regular.push(variant);
     } else if (
       size === largeSizeOptionId &&
-      selectionForGroup(selected, containerGroupId) === cupOptionId
+      (!needsCup || selectionForGroup(selected, containerGroupId) === cupOptionId)
     ) {
       large.set(variantKeyWithoutSize(selected), variant);
     }
@@ -140,14 +145,20 @@ export function presentConfigurationSizes(
     ...configuration,
     steps: configuration.steps.map((step) => (step === size ? sizeWithAvailability : step)),
   };
-  if (!sizePresentationProductIds.has(configuration.product.id)) return canonicalConfiguration;
+  const needsCup = sizePresentationProductIds.has(configuration.product.id);
+  const isHotLatteInCombo = asCompoundComponent && configuration.product.id === latteCalienteId;
+  if (!needsCup && !isHotLatteInCombo) return canonicalConfiguration;
 
   const container = configuration.steps.find(
     (step) => step.id === containerGroupId && step.type === "variation",
   );
-  if (container?.type !== "variation") return canonicalConfiguration;
+  if (needsCup && container?.type !== "variation") return canonicalConfiguration;
 
-  const { regular, large } = groupBySize(configuration.variations, (variant) => variant.selections);
+  const { regular, large } = groupBySize(
+    configuration.variations,
+    (variant) => variant.selections,
+    needsCup,
+  );
   if (!regular.length) return canonicalConfiguration;
   const surchargeStep = configuration.steps.find(
     (step) =>
@@ -175,41 +186,52 @@ export function presentConfigurationSizes(
   );
   if (surcharge === null) return canonicalConfiguration;
 
-  const sizeSteps = container.options
-    .filter((option) => option.id === cupOptionId || option.id === canOptionId)
-    .map<GuestProductConfigurationModifierStep>((option) => {
-      const matchingRegular = regular.filter(
-        (variant) => selectionForGroup(variant.selections, containerGroupId) === option.id,
-      );
-      const matchingLarge = option.id === cupOptionId ? [...large.values()] : [];
-      return {
-        id: `${size.id}-${option.id}`,
-        type: "modifier",
-        name: size.name,
-        label: size.label,
-        sortOrder: size.sortOrder,
-        required: true,
-        minSelect: 1,
-        maxSelect: 1,
-        multiSelect: false,
-        visibleWhen: [{ variationGroupId: containerGroupId, variationOptionId: option.id }],
-        options: size.options.flatMap((choice) => {
-          const variants = choice.id === largeSizeOptionId ? matchingLarge : matchingRegular;
-          const isSupported = choice.id === regularSizeOptionId || choice.id === largeSizeOptionId;
-          if (!isSupported || !variants.length) return [];
-          return [
-            {
-              id: choice.id,
-              name: choice.name,
-              priceCents: choice.id === largeSizeOptionId ? surcharge : 0,
-              sortOrder: choice.sortOrder,
-              isDefault: false,
-              availability: bestAvailability(variants.map((v) => v.availability)),
-            },
-          ];
-        }),
-      };
-    });
+  const sizeStep = (containerOptionId?: string): GuestProductConfigurationModifierStep => {
+    const matchingRegular = containerOptionId
+      ? regular.filter(
+          (variant) =>
+            selectionForGroup(variant.selections, containerGroupId) === containerOptionId,
+        )
+      : regular;
+    const matchingLarge = containerOptionId === canOptionId ? [] : [...large.values()];
+    return {
+      id: containerOptionId ? `${size.id}-${containerOptionId}` : size.id,
+      type: "modifier",
+      name: size.name,
+      label: size.label,
+      sortOrder: size.sortOrder,
+      required: true,
+      minSelect: 1,
+      maxSelect: 1,
+      multiSelect: false,
+      visibleWhen: containerOptionId
+        ? [{ variationGroupId: containerGroupId, variationOptionId: containerOptionId }]
+        : [],
+      options: size.options.flatMap((choice) => {
+        const variants = choice.id === largeSizeOptionId ? matchingLarge : matchingRegular;
+        const isSupported = choice.id === regularSizeOptionId || choice.id === largeSizeOptionId;
+        if (!isSupported || !variants.length) return [];
+        return [
+          {
+            id: choice.id,
+            name: choice.name,
+            priceCents: choice.id === largeSizeOptionId ? surcharge : 0,
+            sortOrder: choice.sortOrder,
+            isDefault: false,
+            availability: bestAvailability(variants.map((variant) => variant.availability)),
+          },
+        ];
+      }),
+    };
+  };
+
+  // The installed clients add only modifier amounts to a fixed-price combo.
+  const sizeSteps =
+    needsCup && container?.type === "variation"
+      ? container.options
+          .filter((option) => option.id === cupOptionId || option.id === canOptionId)
+          .map((option) => sizeStep(option.id))
+      : [sizeStep()];
 
   return {
     ...configuration,
