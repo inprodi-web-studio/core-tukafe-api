@@ -120,17 +120,35 @@ export function presentConfigurationSizes(
   configuration: GuestProductConfiguration,
   asCompoundComponent: boolean,
 ): GuestProductConfiguration {
-  if (!sizePresentationProductIds.has(configuration.product.id)) return configuration;
   const size = configuration.steps.find(
     (step) => step.id === sizeGroupId && step.type === "variation",
   );
+  if (size?.type !== "variation") return configuration;
+
+  const sizeWithAvailability = {
+    ...size,
+    options: size.options.map((option) => ({
+      ...option,
+      availability: bestAvailability(
+        configuration.variations
+          .filter((variant) => selectionForGroup(variant.selections, sizeGroupId) === option.id)
+          .map((variant) => variant.availability),
+      ),
+    })),
+  };
+  const canonicalConfiguration = {
+    ...configuration,
+    steps: configuration.steps.map((step) => (step === size ? sizeWithAvailability : step)),
+  };
+  if (!sizePresentationProductIds.has(configuration.product.id)) return canonicalConfiguration;
+
   const container = configuration.steps.find(
     (step) => step.id === containerGroupId && step.type === "variation",
   );
-  if (size?.type !== "variation" || container?.type !== "variation") return configuration;
+  if (container?.type !== "variation") return canonicalConfiguration;
 
   const { regular, large } = groupBySize(configuration.variations, (variant) => variant.selections);
-  if (!regular.length) return configuration;
+  if (!regular.length) return canonicalConfiguration;
   const surchargeStep = configuration.steps.find(
     (step) =>
       step.type === "modifier" &&
@@ -155,7 +173,7 @@ export function presentConfigurationSizes(
     (variant) => variantKeyWithoutSize(variant.selections),
     componentFee,
   );
-  if (surcharge === null) return configuration;
+  if (surcharge === null) return canonicalConfiguration;
 
   const sizeSteps = container.options
     .filter((option) => option.id === cupOptionId || option.id === canOptionId)

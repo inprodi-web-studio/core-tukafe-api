@@ -100,6 +100,7 @@ export interface GuestProductConfigurationVariationOption {
   customerDescription: string | null;
   image: GuestProductImage | null;
   sortOrder: number;
+  availability?: GuestProductAvailability;
 }
 
 export interface GuestProductConfigurationModifierOption {

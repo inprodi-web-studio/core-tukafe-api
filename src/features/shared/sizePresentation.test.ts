@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { configurationResponseSchema } from "@features/guest/products/configuration/configuration.schemas";
 import type {
   GuestProductAvailability,
   GuestProductConfiguration,
@@ -186,8 +187,23 @@ describe("conditional drink size presentation", () => {
     );
   });
 
-  it("only changes the two catalog products in scope", () => {
-    const unrelated = configuration({ productId: "americano" });
-    expect(presentConfigurationSizes(unrelated, false)).toBe(unrelated);
+  it("keeps the native Tamaño step and serializes a sold-out Grande on other drinks", () => {
+    const original = configuration({ productId: "americano", stock: soldOut });
+    const result = configurationResponseSchema.parse(presentConfigurationSizes(original, false));
+    const size = result.steps.find((step) => step.id === sizeGroupId);
+    expect(size?.type).toBe("variation");
+    expect(size?.options.map((option) => [option.name, option.availability?.isAvailable])).toEqual([
+      ["Regular", true],
+      ["Grande", false],
+    ]);
+    expect(result.variations).toEqual(original.variations);
+  });
+
+  it("offers Grande on a native size step if a matching variant has stock", () => {
+    const original = configuration({ productId: "americano" });
+    const result = configurationResponseSchema.parse(presentConfigurationSizes(original, false));
+    expect(result.steps.find((step) => step.id === sizeGroupId)?.options[1]?.availability).toEqual(
+      available,
+    );
   });
 });

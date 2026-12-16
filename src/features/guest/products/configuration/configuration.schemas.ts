@@ -40,6 +40,7 @@ const variationStepSchema = z.object({
       customerDescription: z.string().nullable(),
       image: imageSchema.nullable(),
       sortOrder: z.number().int().nonnegative(),
+      availability: availabilitySchema.optional(),
     }),
   ),
 });
