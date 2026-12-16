@@ -12,6 +12,7 @@ import {
 import { resolvePresentedSizes } from "./orders.sizePresentation";
 import type { NormalizedCreateOrderItemParams } from "./orders.types";
 
+const americanoFrio = "cY0rT1pShcLiyRpNcTkCC";
 const latteFrio = "Q3sn4PGpRFcfmq8wW0QLG";
 const oldColdFee = "EuH8YFVNDWMqnyHnR2SS0";
 const oldHotFee = "QPja3IZGTmD1y2guBQLQV";
@@ -101,6 +102,19 @@ describe("checkout for presented sizes", () => {
     ]);
     await expect(
       resolvePresentedSizes(fixture().fastify, [item(latteFrio, "can", largeSizeOptionId)]),
+    ).rejects.toMatchObject({ code: "orderItem.sizeUnavailableForContainer" });
+  });
+
+  it("resolves Americano Frío to its stored Grande variant only with a cup", async () => {
+    const { fastify } = fixture(americanoFrio);
+    const [large] = await resolvePresentedSizes(fastify, [
+      item(americanoFrio, "cup", largeSizeOptionId),
+    ]);
+    expect(large).toMatchObject({ variationId: "large", modifiers: [] });
+    await expect(
+      resolvePresentedSizes(fixture(americanoFrio).fastify, [
+        item(americanoFrio, "can", largeSizeOptionId),
+      ]),
     ).rejects.toMatchObject({ code: "orderItem.sizeUnavailableForContainer" });
   });
 

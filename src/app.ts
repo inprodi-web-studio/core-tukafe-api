@@ -124,7 +124,7 @@ await server.register(workOrderRealtimePlugin);
 await server.register(notificationsPlugin);
 
 server.get("/health", async (_request, reply) => {
-  reply.header("x-tukafe-drink-size", "canonical-variation-price");
+  reply.header("x-tukafe-drink-size", "americano-frio-conditional-size");
   return { status: "ok" };
 });
 

@@ -17,6 +17,7 @@ import {
   sizeGroupId,
 } from "./sizePresentation";
 
+const americanoFrio = "cY0rT1pShcLiyRpNcTkCC";
 const latteFrio = "Q3sn4PGpRFcfmq8wW0QLG";
 const available: GuestProductAvailability = {
   isAvailable: true,
@@ -179,6 +180,23 @@ describe("conditional drink size presentation", () => {
     expect(
       visibleSizes(result, can!)[0]?.options.map((option) => [option.name, option.priceCents]),
     ).toEqual([["Regular", 0]]);
+  });
+
+  it("presents the Americano Frío price difference only after choosing a cup", () => {
+    const result = configurationResponseSchema.parse(
+      presentConfigurationSizes(configuration({ productId: americanoFrio }), false),
+    );
+    const [cup, can] = result.variations;
+    expect(result.steps.find((step) => step.id === containerGroupId)?.type).toBe("variation");
+    expect(
+      visibleSizes(result, cup!)[0]?.options.map(({ id, priceCents }) => [id, priceCents]),
+    ).toEqual([
+      [regularSizeOptionId, 0],
+      [largeSizeOptionId, 1500],
+    ]);
+    expect(visibleSizes(result, can!)[0]?.options.map(({ id }) => id)).toEqual([
+      regularSizeOptionId,
+    ]);
   });
 
   it("presents the Grande option as sold out when no Grande variation is available", () => {

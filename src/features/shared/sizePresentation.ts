@@ -6,8 +6,9 @@ import type {
   GuestProductListItem,
 } from "@features/guest/products/products.types";
 
-// These two catalog products offer both cans and cups at Regular size.
+// These drinks offer both cans and cups at Regular size.
 export const sizePresentationProductIds: ReadonlySet<string> = new Set([
+  "cY0rT1pShcLiyRpNcTkCC", // Americano Frío
   "Q3sn4PGpRFcfmq8wW0QLG", // Latte Frío
   "700f5RVhHWet0de8XIoBg", // Tukafe Latte
 ]);
